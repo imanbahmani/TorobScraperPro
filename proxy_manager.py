@@ -294,6 +294,7 @@ def _kill_xray(proc, cp):
 # ═══════════════════════════════════════════
 
 def test_ping(uri, socks_port):
+    """فاز ۱: فقط تست اتصال — بدون ترب!"""
     result = {"uri":uri, "ping":99999, "ok":False, "blocked":False, "name":""}
     parsed = parse_uri(uri)
     if not parsed: return result
@@ -307,20 +308,16 @@ def test_ping(uri, socks_port):
                                           "https":f"socks5h://127.0.0.1:{socks_port}"})
         opener = urllib.request.build_opener(ph)
         start = time.time()
-        req = urllib.request.Request("https://api.torob.com/v4/base-product/search/?q=test&page=0",
-            headers={"User-Agent":"Mozilla/5.0","Accept":"application/json"})
+        # ⚠️ سایت بی‌طرف — ترب رو نسوزون!
+        req = urllib.request.Request("https://www.gstatic.com/generate_204",
+            headers={"User-Agent":"Mozilla/5.0"})
         with opener.open(req, timeout=cfg.PROXY_TEST_TIMEOUT) as resp:
-            data = resp.read()
+            resp.read()
             elapsed = time.time() - start
 
-        text = data.decode("utf-8", errors="ignore")
-        if any(m in text for m in TOROB_BLOCK_MARKERS):
-            result["blocked"] = True
-        else:
-            ping = int(elapsed * 1000)
-            result["ping"] = ping
-            result["ok"] = ping <= cfg.PROXY_MAX_PING
-            result["speed_kbps"] = round(len(data)/elapsed/1024) if elapsed > 0 else 0
+        ping = int(elapsed * 1000)
+        result["ping"] = ping
+        result["ok"] = ping <= cfg.PROXY_MAX_PING
     except:
         pass
     finally:
@@ -419,14 +416,14 @@ def test_all_configs(uris, max_workers=None):
     ping_ok.sort(key=lambda x: x["ping"])
 
     # ── فاز ۲ ──
-    top_n = min(50, len(ping_ok))
+    top_n = min(20, len(ping_ok))
     tops = ping_ok[:top_n]
     print(f"\n  {'═'*55}")
-    print(f"  🔬 فاز ۲: تست واقعی ترب — {top_n} بهترین")
+    print(f"  🔬 فاز ۲: تست واقعی ترب — فقط {top_n} بهترین")
     print(f"  {'═'*55}")
 
     verified = []
-    with ThreadPoolExecutor(max_workers=min(8, max_workers)) as ex:
+    with ThreadPoolExecutor(max_workers=min(3, max_workers)) as ex:
         futs = {}
         for i, c in enumerate(tops):
             p = port_base + (i % (cfg.XRAY_SOCKS_PORT_END - cfg.XRAY_SOCKS_PORT_START))
