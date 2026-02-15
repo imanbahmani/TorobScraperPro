@@ -519,6 +519,15 @@ def proxy_manager_loop():
     print(f"  🔒 مدیریت پروکسی Xray v2")
     print(f"  {'═'*50}")
 
+    # ── اگه وایت‌لیست از قبل هست، فوری وصل شو ──
+    if state.whitelist:
+        print(f"  📋 وایت‌لیست موجود: {len(state.whitelist)} کانفیگ")
+        if switch_proxy(state):
+            state.ready_event.set()
+            last_switch = time.time()
+            print(f"  ✅ پروکسی آماده — کراول شروع میشه!")
+            last_refresh = time.time()  # تست رو بنداز ۱ ساعت بعد
+
     while state.running:
         now = time.time()
 
