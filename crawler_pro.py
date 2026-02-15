@@ -1,7 +1,8 @@
 """
-🛒 کراولر حرفه‌ای ترب — نسخه پرو v2
+🛒 کراولر حرفه‌ای ترب — نسخه پرو v2.1
 ═══════════════════════════════════
-- صبر تا پروکسی آماده بشه قبل شروع
+- صبر تا پروکسی آماده بشه (poll)
+- تا موفق نشه نمیره بعدی
 - تشخیص بلاک ترب → بلک‌لیست + سویچ فوری
 - هدرهای تصادفی هر درخواست
 - ذخیره فوری بعد از هر محصول (ضد کرش)
@@ -59,14 +60,14 @@ def create_session(proxy_url=None):
 
 
 def wait_for_proxy(timeout=300):
-    """صبر تا پروکسی آماده بشه"""
-    print("  ⏳ منتظر آماده شدن پروکسی (حداکثر ۵ دقیقه)...")
-    state = get_proxy_state()
-    ready = state.ready_event.wait(timeout=timeout)
-    if ready:
+    """صبر تا پروکسی آماده بشه — poll هر ثانیه"""
+    print("  ⏳ منتظر آماده شدن پروکسی...")
+    for i in range(int(timeout)):
         proxy = get_current_proxy()
-        print(f"  ✅ پروکسی آماده: {proxy}")
-        return proxy
+        if proxy:
+            print(f"  ✅ پروکسی آماده: {proxy}")
+            return proxy
+        time.sleep(1)
     print("  ❌ پروکسی آماده نشد!")
     return None
 
@@ -103,26 +104,37 @@ def handle_block(session_holder):
     return False
 
 
-def api_get(session_holder, url, params=None, max_attempts=3):
-    """درخواست GET با تشخیص بلاک و سویچ خودکار"""
+def api_get(session_holder, url, params=None, max_attempts=50):
+    """درخواست GET — تا موفق نشه ادامه میده، پروکسی عوض میکنه"""
     for attempt in range(max_attempts):
         headers = get_random_headers()
         try:
             resp = session_holder[0].get(url, params=params, headers=headers, timeout=cfg.REQUEST_TIMEOUT)
 
             if is_blocked(resp):
-                print(f"    🚫 بلاک ترب! (تلاش {attempt+1}/{max_attempts})")
+                print(f"    🚫 بلاک ترب! (تلاش {attempt+1}) — سویچ پروکسی...")
                 if handle_block(session_holder):
+                    time.sleep(random.uniform(1, 3))
                     continue
-                return None
+                else:
+                    print(f"    ⏳ صبر ۳۰ ثانیه برای پروکسی جدید...")
+                    time.sleep(30)
+                    if USE_PROXY:
+                        new_proxy = get_current_proxy()
+                        if new_proxy:
+                            session_holder[0] = create_session(new_proxy)
+                    continue
 
             resp.raise_for_status()
             return resp.json()
 
         except requests.exceptions.RequestException as e:
-            if attempt < max_attempts - 1:
-                time.sleep(2)
+            print(f"    ⚠️ خطای اتصال (تلاش {attempt+1}) — سویچ...")
+            if USE_PROXY:
+                handle_block(session_holder)
+            time.sleep(random.uniform(2, 5))
             continue
+    print(f"    ❌ {max_attempts} تلاش شکست خورد!")
     return None
 
 
@@ -241,12 +253,10 @@ class KeywordDiscoverer:
 
     def analyze(self, query, product_names):
         for name in product_names:
-            # مدل‌های فارسی (مثل "آیفون ۱۴ پرو")
             models = re.findall(r'[\u0600-\u06FF]+\s+[\u06F0-\u06F9۰-۹0-9]+(?:\s*[\u0600-\u06FF]*)?', name)
             for m in models:
                 if m not in self.existing and m not in self.discovered and len(m) > 3:
                     self.discovered.add(m)
-            # مدل‌های انگلیسی (مثل "iPhone 14 Pro")
             eng = re.findall(r'[A-Za-z]+\s+[A-Za-z0-9]+(?:\s+[A-Za-z0-9]+)?', name)
             for e in eng:
                 if len(e) > 5 and e.lower() != query.lower():
@@ -279,7 +289,7 @@ def crawl_query(query, session_holder, saver, discoverer, state, known_contacts,
 
         data = api_get(session_holder, cfg.TOROB_SEARCH_URL, params={"q": query, "page": page})
         if not data:
-            print(f"    ❌ شکست")
+            print(f"    ❌ شکست بعد از همه تلاش‌ها")
             break
 
         if page == 0:
@@ -405,7 +415,7 @@ def load_categories():
 
 def main():
     print(f"\n{'═'*60}")
-    print(f"  🛒  کراولر حرفه‌ای ترب — v2")
+    print(f"  🛒  کراولر حرفه‌ای ترب — v2.1")
     print(f"  🔒 پروکسی + بلک‌لیست + هدر تصادفی + ذخیره فوری")
     print(f"{'═'*60}")
 
@@ -430,7 +440,6 @@ def main():
             print("  ❌ بدون پروکسی نمیشه ادامه داد (ترب بلاک کرده)")
             return
 
-    # session_holder = لیست تا بشه از داخل تابع عوضش کرد
     session_holder = [create_session(proxy_url)]
     saver = IncrementalSaver()
     discoverer = KeywordDiscoverer()
