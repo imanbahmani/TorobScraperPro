@@ -110,3 +110,4 @@ python3 crawler_pro.py
 | تک افزار | تهران | 09122031679 | - | خیابان جمهوری... | 35.69,51.42 |
 # test deploy
 # webhook test 2
+# final test
