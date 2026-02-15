@@ -41,7 +41,7 @@ PROXY_MIN_SPEED = 500                # حداقل سرعت (کیلوبایت ب�
 PROXY_MAX_PING = 3000                # حداکثر پینگ (میلی‌ثانیه)
 XRAY_SOCKS_PORT_START = 10800       # پورت شروع SOCKS5
 XRAY_SOCKS_PORT_END = 10900         # پورت پایان SOCKS5
-MAX_CONCURRENT_TESTS = 10            # حداکثر تست همزمان
+MAX_CONCURRENT_TESTS = 15            # حداکثر تست همزمان
 
 # ── URL‌های ترب ──
 TOROB_SEARCH_URL = "https://api.torob.com/v4/base-product/search/"
