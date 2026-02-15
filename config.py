@@ -19,6 +19,7 @@ PROXY_CONFIG_URLS = [
     "https://raw.githubusercontent.com/ShatakVPN/ConfigForge-V2Ray/main/configs/all.txt",
     "https://raw.githubusercontent.com/miladtahanian/Config-Collector/main/mixed_iran.txt",
     "https://raw.githubusercontent.com/MrMohebi/xray-proxy-grabber-telegram/master/collected-proxies/row-url/all.txt",
+    "https://manager.farsonline24.ir/",
 ]
 
 # ── تنظیمات کراولر ──
@@ -32,16 +33,16 @@ MAX_RETRIES = 3              # تعداد تلاش مجدد
 FETCH_CONTACT_INFO = True    # دریافت اطلاعات تماس حضوری
 
 # ── تنظیمات پروکسی ──
-PROXY_REFRESH_INTERVAL = 5 * 3600    # هر ۵ ساعت آپدیت لیست (ثانیه)
+PROXY_REFRESH_INTERVAL = 1 * 3600    # هر ۱ ساعت آپدیت لیست (ثانیه)
 PROXY_SWITCH_INTERVAL = 600          # هر ۱۰ دقیقه سویچ پروکسی (ثانیه)
 PROXY_COOLDOWN = 24 * 3600           # ۲۴ ساعت فاصله بین استفاده مجدد
 PROXY_TEST_TIMEOUT = 8               # تایم‌اوت تست پروکسی (ثانیه)
-PROXY_TEST_URL = "https://api.torob.com/v4/base-product/search/?q=test&page=0"
+PROXY_TEST_URL = "https://www.gstatic.com/generate_204"
 PROXY_MIN_SPEED = 500                # حداقل سرعت (کیلوبایت بر ثانیه)
 PROXY_MAX_PING = 3000                # حداکثر پینگ (میلی‌ثانیه)
 XRAY_SOCKS_PORT_START = 10800       # پورت شروع SOCKS5
-XRAY_SOCKS_PORT_END = 10900         # پورت پایان SOCKS5
-MAX_CONCURRENT_TESTS = 15            # حداکثر تست همزمان
+XRAY_SOCKS_PORT_END = 13000         # پورت پایان SOCKS5
+MAX_CONCURRENT_TESTS = 50            # حداکثر تست همزمان
 
 # ── URL‌های ترب ──
 TOROB_SEARCH_URL = "https://api.torob.com/v4/base-product/search/"

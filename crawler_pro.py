@@ -1,12 +1,12 @@
 """
-🛒 کراولر حرفه‌ای ترب نسخه پرو
+🛒 کراولر حرفه‌ای ترب — نسخه پرو v2
 ═══════════════════════════════════
-- جستجوی تمام دسته‌بندی‌ها (تا ۴۰ صفحه)
+- صبر تا پروکسی آماده بشه قبل شروع
+- تشخیص بلاک ترب → بلک‌لیست + سویچ فوری
 - هدرهای تصادفی هر درخواست
-- پروکسی Xray با روتیشن هوشمند
-- ذخیره فوری بعد از هر کلمه (ضد کرش)
+- ذخیره فوری بعد از هر محصول (ضد کرش)
 - کشف کلمات کلیدی جدید از نتایج
-- قابلیت ادامه از نقطه توقف
+- ادامه از نقطه توقف
 """
 
 import os
@@ -16,56 +16,114 @@ import time
 import csv
 import random
 import signal
+import re
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as cfg
 from user_agents import get_random_headers
 
-# ── اختیاری: پروکسی ──
+# ── پروکسی ──
 USE_PROXY = True
 try:
-    from proxy_manager import get_proxy_state, start_proxy_manager_thread, get_current_proxy
+    from proxy_manager import (
+        get_proxy_state, start_proxy_manager_thread,
+        get_current_proxy, switch_proxy, TOROB_BLOCK_MARKERS
+    )
 except ImportError:
     USE_PROXY = False
-    print("⚠️ proxy_manager یافت نشد — بدون پروکسی اجرا میشه")
+    TOROB_BLOCK_MARKERS = ["آیا شما یک ربات هستید"]
+    print("⚠️ proxy_manager یافت نشد — بدون پروکسی")
 
-# ── وابستگی‌ها ──
 try:
     import requests
     from requests.adapters import HTTPAdapter
     from urllib3.util.retry import Retry
 except ImportError:
-    print("❌ نصب کنید: pip install requests")
+    print("❌ pip install requests")
     sys.exit(1)
 
 
 # ═══════════════════════════════════════════
-#  HTTP Session با Retry
+#  HTTP Session
 # ═══════════════════════════════════════════
 
-def create_session(proxy_url: str = None) -> requests.Session:
-    """ساخت Session با retry و پروکسی اختیاری"""
+def create_session(proxy_url=None):
     s = requests.Session()
-    retry = Retry(total=cfg.MAX_RETRIES, backoff_factor=1,
-                  status_forcelist=[429, 500, 502, 503, 504])
-    adapter = HTTPAdapter(max_retries=retry)
-    s.mount("http://", adapter)
-    s.mount("https://", adapter)
+    retry = Retry(total=2, backoff_factor=0.5, status_forcelist=[500, 502, 503, 504])
+    s.mount("http://", HTTPAdapter(max_retries=retry))
+    s.mount("https://", HTTPAdapter(max_retries=retry))
     if proxy_url:
         s.proxies = {"http": proxy_url, "https": proxy_url}
     return s
 
 
-def api_get(session: requests.Session, url: str, params=None):
-    """درخواست GET با هدر تصادفی"""
-    headers = get_random_headers()
+def wait_for_proxy(timeout=300):
+    """صبر تا پروکسی آماده بشه"""
+    print("  ⏳ منتظر آماده شدن پروکسی (حداکثر ۵ دقیقه)...")
+    state = get_proxy_state()
+    ready = state.ready_event.wait(timeout=timeout)
+    if ready:
+        proxy = get_current_proxy()
+        print(f"  ✅ پروکسی آماده: {proxy}")
+        return proxy
+    print("  ❌ پروکسی آماده نشد!")
+    return None
+
+
+def is_blocked(response):
+    """تشخیص بلاک ترب"""
+    if response is None:
+        return False
     try:
-        resp = session.get(url, params=params, headers=headers, timeout=cfg.REQUEST_TIMEOUT)
-        resp.raise_for_status()
-        return resp.json()
-    except requests.exceptions.RequestException as e:
-        return None
+        if response.status_code == 490:
+            return True
+        text = response.text[:500]
+        if any(m in text for m in TOROB_BLOCK_MARKERS):
+            return True
+    except:
+        pass
+    return False
+
+
+def handle_block(session_holder):
+    """بلاک شدیم → بلک‌لیست + سویچ + session جدید"""
+    if USE_PROXY:
+        state = get_proxy_state()
+        if state.current_config:
+            state.mark_blocked(state.current_config["uri"])
+        print("  🔄 سویچ پروکسی بعد از بلاک...")
+        for attempt in range(3):
+            if switch_proxy(state):
+                new_proxy = get_current_proxy()
+                session_holder[0] = create_session(new_proxy)
+                time.sleep(2)
+                return True
+            time.sleep(5)
+    return False
+
+
+def api_get(session_holder, url, params=None, max_attempts=3):
+    """درخواست GET با تشخیص بلاک و سویچ خودکار"""
+    for attempt in range(max_attempts):
+        headers = get_random_headers()
+        try:
+            resp = session_holder[0].get(url, params=params, headers=headers, timeout=cfg.REQUEST_TIMEOUT)
+
+            if is_blocked(resp):
+                print(f"    🚫 بلاک ترب! (تلاش {attempt+1}/{max_attempts})")
+                if handle_block(session_holder):
+                    continue
+                return None
+
+            resp.raise_for_status()
+            return resp.json()
+
+        except requests.exceptions.RequestException as e:
+            if attempt < max_attempts - 1:
+                time.sleep(2)
+            continue
+    return None
 
 
 # ═══════════════════════════════════════════
@@ -73,8 +131,6 @@ def api_get(session: requests.Session, url: str, params=None):
 # ═══════════════════════════════════════════
 
 class CrawlState:
-    """ذخیره و بازیابی وضعیت کراول برای ادامه بعد از توقف"""
-
     def __init__(self):
         self.completed_queries = set()
         self.current_query = None
@@ -88,49 +144,44 @@ class CrawlState:
         try:
             if os.path.exists(cfg.CRAWL_STATE_FILE):
                 with open(cfg.CRAWL_STATE_FILE, "r") as f:
-                    data = json.load(f)
-                    self.completed_queries = set(data.get("completed", []))
-                    self.total_products = data.get("total_products", 0)
-                    self.total_online = data.get("total_online", 0)
-                    self.total_instore = data.get("total_instore", 0)
-                    self.total_contacts = data.get("total_contacts", 0)
+                    d = json.load(f)
+                    self.completed_queries = set(d.get("completed", []))
+                    self.total_products = d.get("total_products", 0)
+                    self.total_online = d.get("total_online", 0)
+                    self.total_instore = d.get("total_instore", 0)
+                    self.total_contacts = d.get("total_contacts", 0)
         except:
             pass
 
     def save(self):
         with open(cfg.CRAWL_STATE_FILE, "w") as f:
-            json.dump({
-                "completed": list(self.completed_queries),
+            json.dump({"completed": list(self.completed_queries),
                 "current": self.current_query,
                 "total_products": self.total_products,
                 "total_online": self.total_online,
                 "total_instore": self.total_instore,
                 "total_contacts": self.total_contacts,
-                "last_update": datetime.now().isoformat(),
-            }, f, ensure_ascii=False, indent=2)
+                "last_update": datetime.now().isoformat()}, f, ensure_ascii=False, indent=2)
 
-    def mark_done(self, query: str):
-        self.completed_queries.add(query)
+    def mark_done(self, q):
+        self.completed_queries.add(q)
         self.save()
 
-    def is_done(self, query: str) -> bool:
-        return query in self.completed_queries
+    def is_done(self, q):
+        return q in self.completed_queries
 
 
 # ═══════════════════════════════════════════
-#  ذخیره فوری CSV (Append Mode)
+#  ذخیره فوری CSV
 # ═══════════════════════════════════════════
 
 class IncrementalSaver:
-    """ذخیره فوری در CSV — بعد از هر محصول/فروشنده فوراً نوشته میشه"""
-
-    def __init__(self, prefix: str = "torob_pro"):
+    def __init__(self, prefix="torob_pro"):
         self.prefix = prefix
         self.files = {}
         self._init_files()
 
     def _init_files(self):
-        """ساخت فایل‌ها با هدر (اگه وجود ندارن)"""
         specs = {
             "products": ["ردیف", "کلمه جستجو", "نام محصول", "قیمت", "فروشگاه", "لینک"],
             "online": ["کلمه جستجو", "نام محصول", "فروشگاه", "شناسه", "شهر",
@@ -150,44 +201,35 @@ class IncrementalSaver:
                 with open(path, "w", encoding="utf-8-sig", newline="") as f:
                     csv.writer(f).writerow(headers)
 
-    def append(self, file_key: str, row: list):
-        """اضافه کردن یک ردیف به CSV"""
-        path = self.files[file_key]
-        with open(path, "a", encoding="utf-8-sig", newline="") as f:
+    def append(self, key, row):
+        with open(self.files[key], "a", encoding="utf-8-sig", newline="") as f:
             csv.writer(f).writerow(row)
 
-    def append_many(self, file_key: str, rows: list):
-        """اضافه کردن چند ردیف"""
-        path = self.files[file_key]
-        with open(path, "a", encoding="utf-8-sig", newline="") as f:
+    def append_many(self, key, rows):
+        with open(self.files[key], "a", encoding="utf-8-sig", newline="") as f:
             w = csv.writer(f)
-            for row in rows:
-                w.writerow(row)
+            for r in rows:
+                w.writerow(r)
 
 
 # ═══════════════════════════════════════════
-#  کشف کلمات کلیدی جدید
+#  کشف کلمات کلیدی
 # ═══════════════════════════════════════════
 
 class KeywordDiscoverer:
-    """استخراج کلمات سرچ جدید از نام محصولات"""
-
     def __init__(self):
         self.discovered = set()
         self.existing = set()
         self._load()
 
     def _load(self):
-        # بارگذاری دسته‌بندی‌های فعلی
         try:
             with open(cfg.CATEGORIES_FILE, "r", encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
                     if line and not line.startswith("#"):
                         self.existing.add(line)
-        except:
-            pass
-        # بارگذاری کلمات کشف‌شده قبلی
+        except: pass
         try:
             if os.path.exists(cfg.DISCOVERED_KEYWORDS_FILE):
                 with open(cfg.DISCOVERED_KEYWORDS_FILE, "r", encoding="utf-8") as f:
@@ -195,96 +237,67 @@ class KeywordDiscoverer:
                         line = line.strip()
                         if line and not line.startswith("#"):
                             self.discovered.add(line)
-        except:
-            pass
+        except: pass
 
-    def analyze(self, query: str, product_names: list):
-        """تحلیل نام محصولات و استخراج کلمات جدید"""
+    def analyze(self, query, product_names):
         for name in product_names:
-            # استخراج عبارات مفید
-            candidates = self._extract_candidates(query, name)
-            for c in candidates:
-                if c not in self.existing and c not in self.discovered and len(c) > 3:
-                    self.discovered.add(c)
-
-    def _extract_candidates(self, query: str, name: str) -> list:
-        """استخراج عبارات کاندید از نام محصول"""
-        candidates = []
-        name_lower = name.strip()
-
-        # الگوی ۱: نام برند + مدل (مثل "آیفون ۱۴ پرو")
-        import re
-        # اعداد فارسی و لاتین
-        models = re.findall(r'[\u0600-\u06FF]+\s+[\u06F0-\u06F9۰-۹0-9]+(?:\s*[\u0600-\u06FF]*)?', name_lower)
-        candidates.extend(models)
-
-        # الگوی ۲: نام انگلیسی محصول (مثل "iPhone 14 Pro Max")
-        eng_models = re.findall(r'[A-Za-z]+\s+[A-Za-z0-9]+(?:\s+[A-Za-z0-9]+)?', name_lower)
-        for m in eng_models:
-            if len(m) > 5 and m.lower() != query.lower():
-                candidates.append(m)
-
-        # الگوی ۳: ترکیب برند فارسی (مثل "سامسونگ گلکسی")
-        brand_patterns = re.findall(r'[\u0600-\u06FF]+\s+[\u0600-\u06FF]+', name_lower)
-        for bp in brand_patterns:
-            if len(bp) > 6 and bp != query:
-                candidates.append(bp)
-
-        return candidates
+            # مدل‌های فارسی (مثل "آیفون ۱۴ پرو")
+            models = re.findall(r'[\u0600-\u06FF]+\s+[\u06F0-\u06F9۰-۹0-9]+(?:\s*[\u0600-\u06FF]*)?', name)
+            for m in models:
+                if m not in self.existing and m not in self.discovered and len(m) > 3:
+                    self.discovered.add(m)
+            # مدل‌های انگلیسی (مثل "iPhone 14 Pro")
+            eng = re.findall(r'[A-Za-z]+\s+[A-Za-z0-9]+(?:\s+[A-Za-z0-9]+)?', name)
+            for e in eng:
+                if len(e) > 5 and e.lower() != query.lower():
+                    self.discovered.add(e)
 
     def save(self):
-        """ذخیره کلمات کشف‌شده"""
         with open(cfg.DISCOVERED_KEYWORDS_FILE, "w", encoding="utf-8") as f:
-            f.write(f"# کلمات کلیدی کشف‌شده — {datetime.now().strftime('%Y-%m-%d %H:%M')}\n")
+            f.write(f"# کلمات کشف‌شده — {datetime.now().strftime('%Y-%m-%d %H:%M')}\n")
             f.write(f"# تعداد: {len(self.discovered)}\n\n")
             for kw in sorted(self.discovered):
                 f.write(kw + "\n")
-        print(f"  💡 {len(self.discovered)} کلمه جدید کشف شد → {cfg.DISCOVERED_KEYWORDS_FILE}")
+        print(f"  💡 {len(self.discovered)} کلمه جدید → {cfg.DISCOVERED_KEYWORDS_FILE}")
 
 
 # ═══════════════════════════════════════════
-#  کراولر اصلی
+#  کراول یک کلمه
 # ═══════════════════════════════════════════
 
-def crawl_query(query: str, session: requests.Session, saver: IncrementalSaver,
-                discoverer: KeywordDiscoverer, state: CrawlState,
-                known_contacts: set, product_counter: list):
-    """کراول یک کلمه جستجو — ذخیره فوری بعد از هر محصول"""
-
+def crawl_query(query, session_holder, saver, discoverer, state, known_contacts, product_counter):
     print(f"\n{'='*60}")
-    print(f"🔍 [{datetime.now().strftime('%H:%M')}] جستجوی: {query}")
+    print(f"🔍 [{datetime.now().strftime('%H:%M')}] {query}")
     print(f"{'='*60}\n")
 
     state.current_query = query
     product_names = []
+    query_products = 0
 
     for page in range(cfg.MAX_PAGES):
-        print(f"  📄 صفحه {page + 1}/{cfg.MAX_PAGES}...")
+        print(f"  📄 صفحه {page+1}/{cfg.MAX_PAGES}...")
 
-        data = api_get(session, cfg.TOROB_SEARCH_URL, params={"q": query, "page": page})
+        data = api_get(session_holder, cfg.TOROB_SEARCH_URL, params={"q": query, "page": page})
         if not data:
-            print(f"    ❌ خطا — تلاش مجدد...")
-            time.sleep(3)
-            data = api_get(session, cfg.TOROB_SEARCH_URL, params={"q": query, "page": page})
-            if not data:
-                print(f"    ❌ شکست — رد شدن")
-                break
+            print(f"    ❌ شکست")
+            break
 
         if page == 0:
             total = data.get("count", 0)
-            print(f"    📦 تعداد کل: {total}")
+            print(f"    📦 مجموع: {total}")
             if total == 0:
                 break
 
         results = data.get("results", [])
         if not results:
-            print(f"    📭 پایان نتایج")
+            print(f"    📭 پایان")
             break
 
         print(f"    ✅ {len(results)} محصول")
 
         for product in results:
             product_counter[0] += 1
+            query_products += 1
             num = product_counter[0]
             name_fa = product.get("name1", "")
             price = product.get("price", 0)
@@ -294,7 +307,6 @@ def crawl_query(query: str, session: requests.Session, saver: IncrementalSaver,
 
             product_names.append(name_fa)
 
-            # ── ذخیره فوری محصول ──
             saver.append("products", [
                 num, query, name_fa, price, shop_text,
                 f"https://torob.com{web_url}" if web_url else ""
@@ -304,98 +316,80 @@ def crawl_query(query: str, session: requests.Session, saver: IncrementalSaver,
             if not more_info_url:
                 continue
 
-            # ── جزئیات محصول ──
-            details = api_get(session, more_info_url)
+            # ── جزئیات ──
+            details = api_get(session_holder, more_info_url)
             if not details:
                 continue
 
-            # ── فروشندگان اینترنتی ──
+            # ── آنلاین ──
             online_info = details.get("products_info", {})
-            online_sellers = online_info.get("result", []) if isinstance(online_info, dict) else []
-            if online_sellers:
+            online = online_info.get("result", []) if isinstance(online_info, dict) else []
+            if online:
                 rows = []
-                for s in online_sellers:
-                    rows.append([
-                        query, name_fa, s.get("shop_name", "?"), s.get("shop_id", ""),
-                        s.get("shop_name2", ""), s.get("price", 0),
-                        s.get("name2", ""), s.get("shop_score", ""),
-                        s.get("page_url", ""),
-                    ])
+                for s in online:
+                    rows.append([query, name_fa, s.get("shop_name","?"), s.get("shop_id",""),
+                        s.get("shop_name2",""), s.get("price",0), s.get("name2",""),
+                        s.get("shop_score",""), s.get("page_url","")])
                 saver.append_many("online", rows)
                 state.total_online += len(rows)
 
-            # ── فروشندگان حضوری ──
+            # ── حضوری ──
             instore_info = details.get("products_in_store_info", {})
-            instore_sellers = instore_info.get("result", []) if isinstance(instore_info, dict) else []
-            if instore_sellers and cfg.FETCH_CONTACT_INFO:
-                for s in instore_sellers:
+            instore = instore_info.get("result", []) if isinstance(instore_info, dict) else []
+            if instore and cfg.FETCH_CONTACT_INFO:
+                for s in instore:
                     s_name = s.get("shop_name", "?")
-                    s_shop_id = s.get("shop_id", "")
+                    s_id = s.get("shop_id", "")
                     s_city = s.get("shop_name2", "")
                     s_price = s.get("price", 0)
                     contact_url = s.get("page_url", "")
 
                     phone = phone2 = msg_phone = msg_type = msg_link = ""
-                    addr_full = lat = lon = hours = images = ""
+                    addr = lat = lon = hours = images = ""
 
                     if contact_url:
-                        contact = api_get(session, contact_url)
+                        contact = api_get(session_holder, contact_url)
                         if contact:
-                            phone = contact.get("phone", "") or ""
-                            phone2 = contact.get("second_phone", "") or ""
-                            msg_phone = contact.get("messenger_phone", "") or ""
-                            msg_type = contact.get("messenger_type", "") or ""
-                            msg_link = contact.get("messenger_link", "") or ""
-                            addr_full = contact.get("address", "") or ""
-                            hours = contact.get("working_hours_msg", "") or ""
+                            phone = contact.get("phone","") or ""
+                            phone2 = contact.get("second_phone","") or ""
+                            msg_phone = contact.get("messenger_phone","") or ""
+                            msg_type = contact.get("messenger_type","") or ""
+                            msg_link = contact.get("messenger_link","") or ""
+                            addr = contact.get("address","") or ""
+                            hours = contact.get("working_hours_msg","") or ""
                             images = ", ".join(contact.get("images", []))
                             coords = contact.get("coordinates", {})
                             if coords:
-                                lat = coords.get("lat", "")
-                                lon = coords.get("lon", "")
-
+                                lat = coords.get("lat","")
+                                lon = coords.get("lon","")
                         time.sleep(random.uniform(*cfg.DELAY_CONTACT))
 
-                    # ذخیره فوری فروشنده حضوری
-                    messenger_str = f"{msg_type}: {msg_phone}" if msg_phone else ""
-                    saver.append("instore", [
-                        query, name_fa, s_name, s_city, s_price,
-                        phone, phone2, messenger_str, msg_link,
-                        addr_full, lat, lon, hours, images,
-                    ])
+                    messenger = f"{msg_type}: {msg_phone}" if msg_phone else ""
+                    saver.append("instore", [query, name_fa, s_name, s_city, s_price,
+                        phone, phone2, messenger, msg_link, addr, lat, lon, hours, images])
                     state.total_instore += 1
 
-                    # ذخیره اطلاعات تماس یکتا
-                    contact_key = f"{s_shop_id}_{phone}"
-                    if contact_key not in known_contacts and phone:
-                        known_contacts.add(contact_key)
-                        saver.append("contacts", [
-                            s_name, s_shop_id, s_city, phone, phone2,
-                            messenger_str, msg_link, addr_full, lat, lon,
-                            hours, images,
-                        ])
+                    ckey = f"{s_id}_{phone}"
+                    if ckey not in known_contacts and phone:
+                        known_contacts.add(ckey)
+                        saver.append("contacts", [s_name, s_id, s_city, phone, phone2,
+                            messenger, msg_link, addr, lat, lon, hours, images])
                         state.total_contacts += 1
 
             time.sleep(random.uniform(*cfg.DELAY_DETAILS))
 
-        # تأخیر بین صفحات
-        delay = random.uniform(*cfg.DELAY_SEARCH)
-        time.sleep(delay)
+        time.sleep(random.uniform(*cfg.DELAY_SEARCH))
 
-    # ── تحلیل کلمات جدید ──
     discoverer.analyze(query, product_names)
-
-    # ── نشان‌گذاری تکمیل ──
     state.mark_done(query)
-    print(f"\n  ✅ «{query}» تکمیل شد | محصولات: {state.total_products} | آنلاین: {state.total_online} | حضوری: {state.total_instore}")
+    print(f"\n  ✅ «{query}» | {query_products} محصول | جمع: {state.total_products} محصول | {state.total_online} آنلاین | {state.total_instore} حضوری")
 
 
 # ═══════════════════════════════════════════
-#  خواندن لیست دسته‌بندی‌ها
+#  بارگذاری دسته‌بندی‌ها
 # ═══════════════════════════════════════════
 
-def load_categories() -> list:
-    """خواندن دسته‌بندی‌ها از فایل"""
+def load_categories():
     queries = []
     with open(cfg.CATEGORIES_FILE, "r", encoding="utf-8") as f:
         for line in f:
@@ -410,57 +404,51 @@ def load_categories() -> list:
 # ═══════════════════════════════════════════
 
 def main():
-    print("\n" + "═" * 60)
-    print("  🛒  کراولر حرفه‌ای ترب — نسخه پرو")
-    print("  🔒 با پروکسی Xray + هدر تصادفی + ذخیره فوری")
-    print("═" * 60)
+    print(f"\n{'═'*60}")
+    print(f"  🛒  کراولر حرفه‌ای ترب — v2")
+    print(f"  🔒 پروکسی + بلک‌لیست + هدر تصادفی + ذخیره فوری")
+    print(f"{'═'*60}")
 
-    # ── بارگذاری دسته‌بندی‌ها ──
     queries = load_categories()
-    print(f"\n  📋 {len(queries)} دسته‌بندی بارگذاری شد")
+    print(f"\n  📋 {len(queries)} دسته‌بندی")
 
-    # ── بارگذاری وضعیت قبلی ──
     state = CrawlState()
     remaining = [q for q in queries if not state.is_done(q)]
-    print(f"  ✅ {len(state.completed_queries)} تکمیل‌شده | ⏳ {len(remaining)} باقیمانده")
+    print(f"  ✅ {len(state.completed_queries)} تکمیل | ⏳ {len(remaining)} باقیمانده")
 
     if not remaining:
-        print("\n  🎉 همه دسته‌بندی‌ها قبلاً کراول شدن!")
+        print("\n  🎉 همه تکمیل شدن!")
         return
 
-    # ── شروع پروکسی (اختیاری) ──
-    proxy_thread = None
+    # ── پروکسی ──
+    proxy_url = None
     if USE_PROXY:
-        try:
-            proxy_thread = start_proxy_manager_thread()
-            print("  🔒 مدیریت پروکسی شروع شد")
-            time.sleep(5)  # صبر برای اولین پروکسی
-        except Exception as e:
-            print(f"  ⚠️ پروکسی شروع نشد: {e} — بدون پروکسی ادامه میدیم")
+        print("\n  🔒 شروع مدیریت پروکسی...")
+        start_proxy_manager_thread()
+        proxy_url = wait_for_proxy(timeout=300)
+        if not proxy_url:
+            print("  ❌ بدون پروکسی نمیشه ادامه داد (ترب بلاک کرده)")
+            return
 
-    # ── ساخت Session ──
-    proxy_url = get_current_proxy() if USE_PROXY else None
-    session = create_session(proxy_url)
-
-    # ── ابزارها ──
+    # session_holder = لیست تا بشه از داخل تابع عوضش کرد
+    session_holder = [create_session(proxy_url)]
     saver = IncrementalSaver()
     discoverer = KeywordDiscoverer()
     known_contacts = set()
     product_counter = [state.total_products]
 
-    # ── سیگنال توقف ──
     running = [True]
-    def signal_handler(sig, frame):
-        print("\n\n  🛑 توقف درخواست شد... ذخیره وضعیت...")
+    def sig_handler(sig, frame):
+        print("\n\n  🛑 توقف...")
         running[0] = False
         state.save()
         discoverer.save()
         if USE_PROXY:
             get_proxy_state().running = False
-    signal.signal(signal.SIGINT, signal_handler)
+        sys.exit(0)
+    signal.signal(signal.SIGINT, sig_handler)
 
-    # ── لوپ اصلی ──
-    print(f"\n  🚀 شروع کراول {len(remaining)} دسته‌بندی...\n")
+    print(f"\n  🚀 شروع {len(remaining)} دسته‌بندی...\n")
 
     for i, query in enumerate(remaining):
         if not running[0]:
@@ -468,40 +456,36 @@ def main():
 
         print(f"\n  ── [{i+1}/{len(remaining)}] ──")
 
-        # بروزرسانی پروکسی Session
+        # بروزرسانی پروکسی
         if USE_PROXY:
             new_proxy = get_current_proxy()
             if new_proxy and new_proxy != proxy_url:
                 proxy_url = new_proxy
-                session = create_session(proxy_url)
-                print(f"  🔄 پروکسی بروزرسانی شد")
+                session_holder[0] = create_session(proxy_url)
 
         try:
-            crawl_query(query, session, saver, discoverer, state, known_contacts, product_counter)
+            crawl_query(query, session_holder, saver, discoverer, state, known_contacts, product_counter)
         except Exception as e:
-            print(f"  ❌ خطا در «{query}»: {e}")
+            print(f"  ❌ خطا: {e}")
             state.save()
 
-        # تأخیر بین کلمات
         if i < len(remaining) - 1 and running[0]:
             delay = random.uniform(*cfg.DELAY_BETWEEN_QUERIES)
-            print(f"\n  ⏳ {delay:.0f} ثانیه تا کلمه بعدی...")
+            print(f"\n  ⏳ {delay:.0f}s...")
             time.sleep(delay)
 
-    # ── ذخیره نهایی ──
     state.save()
     discoverer.save()
 
-    print(f"\n{'='*60}")
-    print(f"  📊 خلاصه نهایی")
-    print(f"{'='*60}")
+    print(f"\n{'═'*60}")
+    print(f"  📊 خلاصه")
+    print(f"{'═'*60}")
     print(f"  📦 محصولات: {state.total_products}")
-    print(f"  🌐 فروشندگان اینترنتی: {state.total_online}")
-    print(f"  🏬 فروشندگان حضوری: {state.total_instore}")
-    print(f"  📞 اطلاعات تماس یکتا: {state.total_contacts}")
-    print(f"  💡 کلمات جدید کشف‌شده: {len(discoverer.discovered)}")
-    print(f"\n  📁 فایل‌ها در: {cfg.DATA_DIR}")
-    print(f"\n  ✅ تمام!")
+    print(f"  🌐 آنلاین: {state.total_online}")
+    print(f"  🏬 حضوری: {state.total_instore}")
+    print(f"  📞 تماس: {state.total_contacts}")
+    print(f"  💡 کلمات جدید: {len(discoverer.discovered)}")
+    print(f"  📁 {cfg.DATA_DIR}")
 
 
 if __name__ == "__main__":
