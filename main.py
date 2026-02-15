@@ -4,7 +4,7 @@
 - استخراج اطلاعات تماس کامل فروشندگان حضوری (تلفن، تلگرام، آدرس، مختصات)
 - ذخیره در CSV و JSON
 """
-
+# 
 import requests
 import json
 import time
