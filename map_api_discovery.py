@@ -1,12 +1,8 @@
 """
-🔍 دیباگ لاگین نشان - v2
-تلاش برای استخراج توکن از ریسپانس غیراستاندارد
+🔍 دیباگ لاگین نشان - v3
+با فیکس padding مشکل base64
 """
-import requests
-import uuid
-import re
-import base64
-import json
+import requests, uuid, re, base64, json
 
 session = requests.Session()
 session.headers.update({
@@ -16,78 +12,60 @@ session.headers.update({
 })
 
 uid = f"web_{uuid.uuid4()}"
-url = "https://neshan.org/maps/pwa-api/login/tmp"
+resp = session.get(
+    "https://neshan.org/maps/pwa-api/login/tmp",
+    params={"uuid": uid},
+    allow_redirects=True,
+)
 
-print(f"UUID: {uid}")
-print(f"URL:  {url}?uuid={uid}\n")
+print(f"Status: {resp.status_code} | Length: {len(resp.text)} chars")
+print(f"First 100: {repr(resp.text[:100])}\n")
 
-resp = session.get(url, params={"uuid": uid}, allow_redirects=True)
-
-print(f"Status:       {resp.status_code}")
-print(f"Content-Type: {resp.headers.get('Content-Type')}")
-print(f"Length:       {len(resp.text)} chars")
-print(f"First 200:    {repr(resp.text[:200])}")
-print()
-
-# Search for eyJ patterns (base64 JSON starts)
-print("=" * 60)
-print("  Searching for eyJ (base64 JSON) patterns...")
-print("=" * 60)
-
-for i, match in enumerate(re.finditer(r'eyJ[A-Za-z0-9+/=_-]{20,}', resp.text)):
+# Find eyJ patterns and try padding fixes
+for match in re.finditer(r'eyJ[A-Za-z0-9+/=_-]{50,}', resp.text):
     candidate = match.group()
-    pos = match.start()
-    print(f"\n--- Pattern #{i+1} at position {pos} (len={len(candidate)}) ---")
-    print(f"  Start: {candidate[:60]}...")
+    print(f"Found eyJ at pos {match.start()}, length={len(candidate)}, mod4={len(candidate)%4}")
     
-    try:
-        padded = candidate + '=' * (-len(candidate) % 4)
-        decoded = base64.b64decode(padded).decode('utf-8', errors='replace')
-        print(f"  Decoded ({len(decoded)} chars): {decoded[:300]}")
+    for trim in range(4):
+        trimmed = candidate[:len(candidate) - trim] if trim > 0 else candidate
+        mod = len(trimmed) % 4
+        if mod == 1:
+            print(f"  trim={trim} → len={len(trimmed)} mod4=1 → SKIP (invalid)")
+            continue
+        padded = trimmed + '=' * (-mod % 4)
         
-        if 'access_token' in decoded or '"token"' in decoded:
-            print(f"  >>> CONTAINS TOKEN!")
+        try:
+            decoded = base64.urlsafe_b64decode(padded).decode('utf-8', errors='ignore')
+            print(f"  trim={trim} → len={len(trimmed)} mod4={mod} → DECODED OK ({len(decoded)} chars)")
+            print(f"  Content: {decoded[:300]}...")
             
-            # Try to extract JWT
-            jwt_match = re.search(
-                r'"(?:access_token|token)"\s*:\s*"(eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"',
-                decoded
-            )
-            if jwt_match:
-                token = jwt_match.group(1)
-                print(f"  JWT Token (first 80): {token[:80]}...")
-                print(f"  JWT Token length: {len(token)}")
-                
-                # Verify JWT structure
-                parts = token.split('.')
-                print(f"  JWT parts: {len(parts)}")
-                for j, part in enumerate(parts[:2]):
-                    try:
-                        p = part + '=' * (-len(part) % 4)
-                        d = base64.b64decode(p).decode('utf-8', errors='replace')
-                        print(f"    Part {j}: {d[:150]}")
-                    except:
-                        pass
+            if 'access_token' in decoded:
+                print(f"\n  ✅ FOUND access_token!")
+                # Extract JWT
+                jwt_match = re.search(
+                    r'(eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)',
+                    decoded
+                )
+                if jwt_match:
+                    token = jwt_match.group(1)
+                    print(f"  🔑 JWT Token ({len(token)} chars): {token[:80]}...")
+                    
+                    # Verify by decoding header
+                    header_b64 = token.split('.')[0]
+                    header_padded = header_b64 + '=' * (-len(header_b64) % 4)
+                    header = base64.urlsafe_b64decode(header_padded).decode()
+                    print(f"  JWT Header: {header}")
+                else:
+                    # fallback
+                    val_match = re.search(r'"access_token"\s*:\s*"([^"]+)"', decoded)
+                    if val_match:
+                        print(f"  🔑 Token (regex): {val_match.group(1)[:80]}...")
+                    else:
+                        print(f"  ❌ Could not extract token from decoded content")
+                break
             else:
-                print(f"  Could not extract JWT with regex from decoded")
-    except Exception as e:
-        print(f"  Decode error: {e}")
+                print(f"  (no access_token in decoded)")
+        except Exception as e:
+            print(f"  trim={trim} → len={len(trimmed)} mod4={mod} → ERROR: {e}")
 
-# Also check for JWT directly in text
-print(f"\n{'=' * 60}")
-print("  Searching for JWT pattern (xxx.xxx.xxx) directly...")
-print("=" * 60)
-jwt_direct = re.search(r'eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', resp.text)
-if jwt_direct:
-    print(f"  Found JWT at position {jwt_direct.start()}: {jwt_direct.group()[:80]}...")
-else:
-    print(f"  No JWT found directly in response text")
-
-# Check raw bytes
-print(f"\n{'=' * 60}")
-print("  Raw bytes analysis...")
-print("=" * 60)
-raw = resp.content
-print(f"  Raw length: {len(raw)} bytes")
-print(f"  First 20 bytes hex: {raw[:20].hex()}")
-print(f"  First 20 bytes: {raw[:20]}")
+print("\nDone!")

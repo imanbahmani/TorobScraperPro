@@ -246,48 +246,51 @@ class NeshanSearch:
             except Exception:
                 pass
             
-            # حالت 2: فرمت نشان — prefix باینری + base64 JSON
-            # دنبال "eyJ" میگردیم که شروع base64 JSON هست
-            # eyJzY29wZSI = {"scope"  (شروع JSON ریسپانس لاگین نشان)
+            # حالت 2: فرمت نشان — prefix باینری + base64(JSON با access_token)
+            # ریسپانس: [garbage][eyJzY29wZSI6IiIsImFjY2Vzc190b2tlbiI6...][tail]
             for match in re.finditer(r'eyJ[A-Za-z0-9+/=_-]{50,}', text):
                 candidate = match.group()
-                try:
-                    # base64 padding
-                    padded = candidate + '=' * (-len(candidate) % 4)
-                    decoded = base64.b64decode(padded).decode('utf-8', errors='ignore')
+                
+                # base64 padding fix: طول باید مضرب 4 باشه
+                # 4n+1 نامعتبره → trim 1 کاراکتر و دوباره تست کن
+                for trim in range(4):
+                    trimmed = candidate[:len(candidate) - trim] if trim > 0 else candidate
+                    mod = len(trimmed) % 4
+                    if mod == 1:
+                        continue  # 4n+1 همیشه نامعتبره
+                    padded = trimmed + '=' * (-mod % 4)
                     
-                    if 'access_token' in decoded or '"token"' in decoded:
-                        # ممکنه JSON کامل نباشه — با regex توکن رو بگیر
-                        token_match = re.search(
-                            r'"(?:access_token|token)"\s*:\s*"(eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"',
-                            decoded
-                        )
-                        if token_match:
-                            self.token = token_match.group(1)
-                            break
-                        
-                        # سعی کن JSON پارس کنی
+                    try:
+                        decoded = base64.urlsafe_b64decode(padded).decode('utf-8', errors='ignore')
+                    except Exception:
                         try:
-                            # شاید JSON ناقص باشه — آخرش رو ببند
-                            if decoded.count('{') > decoded.count('}'):
-                                decoded += '}'
-                            data = json.loads(decoded)
-                            self.token = data.get("access_token") or data.get("token")
-                            if self.token:
-                                break
+                            decoded = base64.b64decode(padded).decode('utf-8', errors='ignore')
                         except Exception:
-                            pass
-                except Exception:
-                    continue
-            
-            # حالت 3: JWT مستقیم در متن (3 بخش base64 با نقطه)
-            if not self.token:
-                jwt_match = re.search(
-                    r'eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+',
-                    text
-                )
-                if jwt_match:
-                    self.token = jwt_match.group()
+                            continue
+                    
+                    if 'access_token' not in decoded and '"token"' not in decoded:
+                        continue
+                    
+                    # JWT توکن رو استخراج کن (فرمت: xxx.xxx.xxx)
+                    jwt_match = re.search(
+                        r'(eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)',
+                        decoded
+                    )
+                    if jwt_match:
+                        self.token = jwt_match.group(1)
+                        break
+                    
+                    # فالبک: regex روی value
+                    val_match = re.search(
+                        r'"(?:access_token|token)"\s*:\s*"([^"]+)"',
+                        decoded
+                    )
+                    if val_match:
+                        self.token = val_match.group(1)
+                        break
+                
+                if self.token:
+                    break
             
             if self.token:
                 self.session.headers["Authorization"] = f"Bearer {self.token}"
