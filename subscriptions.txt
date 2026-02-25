@@ -1,0 +1,9 @@
+# لینک‌های سابسکریپشن پروکسی — هر خط یک URL
+# خطوط با # نادیده گرفته می‌شوند
+#
+# فرمت‌های پشتیبانی: vless, vmess, trojan, shadowsocks
+# لینک‌ها معمولاً Base64 encode شده هستند
+#
+# مثال:
+# https://example.com/sub/abc123
+# https://raw.githubusercontent.com/user/repo/main/sub.txt
