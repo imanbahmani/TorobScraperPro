@@ -98,7 +98,7 @@ chmod +x /usr/local/bin/curl_chrome116
 ## 📥 نصب
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/torob-scraper-pro.git
+git clone https://github.com/imanbahmani/TorobScraperPro.git
 cd torob-scraper-pro
 mkdir -p data xray
 chmod +x run.sh
@@ -282,7 +282,7 @@ Subscriptions (200+) → TCP Test (1000 threads) → Speed Test (20 threads)
 ## Installation
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/torob-scraper-pro.git
+git clone https://github.com/imanbahmani/TorobScraperPro.git
 cd torob-scraper-pro
 mkdir -p data xray
 chmod +x run.sh
@@ -405,7 +405,7 @@ MIT License — free for personal and commercial use.
 
 **Enjoyed this project?** Give it a ⭐ — every star fuels new features!
 
-[![Star this repo](https://img.shields.io/github/stars/YOUR_USERNAME/torob-scraper-pro?style=social)](https://github.com/YOUR_USERNAME/torob-scraper-pro)
+[![Star this repo](https://img.shields.io/github/stars/imanbahmani/TorobScraperPro?style=social)](https://github.com/imanbahmani/TorobScraperPro)
 
 ---
 
